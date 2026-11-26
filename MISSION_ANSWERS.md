@@ -129,6 +129,43 @@ $ curl -X POST http://localhost/ask -H "Content-Type: application/json" -d '{"qu
 
 ## Part 3 — Cloud Deployment
 
+### Exercise 3.2 — Deploy Render (nền tảng chính)
+Deploy chính agent Part 6 (`06-lab-complete/`) bằng Render Blueprint, kèm Redis (Key Value) của Render.
+
+- **URL:** https://day14-agent-jf3y.onrender.com
+- Chi tiết, lệnh test và biến môi trường: xem [DEPLOYMENT.md](DEPLOYMENT.md)
+
+```
+$ curl ... "$BASE/health"                      → 200
+$ curl ... "$BASE/ready"                       → 200
+$ curl -X POST "$BASE/ask" (không key)         → 401
+$ curl -X POST "$BASE/ask" -H "X-API-Key: ..." → 200
+```
+
+Log trên Render là JSON (`{"event": "startup", "environment": "production"}`), app nghe cổng 10000 do Render cấp qua `PORT`, Render gọi `/health` mỗi 5 giây.
+
+### So sánh `railway.toml` và `render.yaml`
+| | `railway.toml` | `render.yaml` (Blueprint) |
+|---|---|---|
+| Định dạng | TOML | YAML |
+| Phạm vi | Cấu hình **một service** (build + deploy) | Khai báo **cả hạ tầng**: nhiều service, database, Redis trong một file (Infrastructure as Code) |
+| Build | `builder = "DOCKERFILE"` | `runtime: docker` + `rootDir`, `dockerfilePath`, `dockerContext` |
+| Health check | `healthcheckPath = "/health"` | `healthCheckPath: /health` |
+| Biến môi trường | Không khai báo trong file; đặt bằng CLI `railway variables` hoặc dashboard | Khai báo ngay trong file: giá trị thường, `generateValue: true` (tự sinh secret), `sync: false` (nhập tay trên dashboard), `fromService` (lấy connection string của service khác) |
+| Redis | Tạo riêng (`railway add`), rồi tham chiếu `${{Redis.REDIS_URL}}` | Khai báo `type: keyvalue` trong cùng file, nối bằng `fromService` |
+| Cách deploy | `railway up` upload code từ máy | Đọc code từ GitHub, tự deploy lại khi push |
+
+Vì sao khác: Railway hướng tới deploy nhanh từ CLI nên file chỉ cần phần build/deploy; Render Blueprint mô tả toàn bộ stack để tái tạo lại môi trường từ repo, nên secret phải được khai báo theo cách không lộ giá trị (`generateValue` / `sync: false`).
+
+### Exercise 3.3 — Cloud Run (đọc `cloudbuild.yaml`, `service.yaml`)
+Pipeline CI/CD của Cloud Build chạy 4 bước nối tiếp nhau (`waitFor`):
+1. **test** — dùng `python:3.11-slim`, cài requirements và chạy `pytest`; test fail thì dừng pipeline.
+2. **build** — build Docker image, gắn tag `$COMMIT_SHA` và `latest`, dùng `--cache-from` image `latest` để tận dụng layer cache.
+3. **push** — đẩy image lên Container Registry (`gcr.io/$PROJECT_ID/ai-agent`).
+4. **deploy** — `gcloud run deploy` image theo `$COMMIT_SHA` lên region `asia-southeast1`, `min-instances=1` (tránh cold start), `max-instances=10`, 512Mi / 1 CPU, secret lấy từ **Secret Manager** (`--set-secrets`).
+
+`service.yaml` mô tả cùng service dạng Knative: autoscale 1–10 instance (target 80 request đồng thời mỗi instance), giới hạn CPU/RAM, secret qua `secretKeyRef`, và `livenessProbe` / `startupProbe` gọi `/health`.
+
 ## Part 4 — API Security
 
 ### Exercise 4.1 — API key (`04-api-gateway/develop`)
