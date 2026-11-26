@@ -131,6 +131,83 @@ $ curl -X POST http://localhost/ask -H "Content-Type: application/json" -d '{"qu
 
 ## Part 4 — API Security
 
+### Exercise 4.1 — API key (`04-api-gateway/develop`)
+Chạy: `AGENT_API_KEY=secret-key-123 python app.py`
+
+```
+$ curl -i -X POST http://localhost:8000/ask -H "Content-Type: application/json" -d '{"question":"Hello"}'
+HTTP/1.1 401 Unauthorized
+{"detail":"Missing API key. Include header: X-API-Key: <your-key>"}
+
+$ curl -i -X POST http://localhost:8000/ask -H "X-API-Key: wrong-key" -H "Content-Type: application/json" -d '{"question":"Hello"}'
+HTTP/1.1 403 Forbidden
+{"detail":"Invalid API key."}
+
+$ curl -i -X POST http://localhost:8000/ask -H "X-API-Key: secret-key-123" -H "Content-Type: application/json" -d '{"question":"Hello"}'
+HTTP/1.1 200 OK
+{"question":"Hello","answer":"Đây là câu trả lời từ AI agent (mock). Trong production, đây sẽ là response từ OpenAI/Anthropic."}
+```
+
+- **Check key ở đâu:** hàm `verify_api_key` dùng `APIKeyHeader(name="X-API-Key", auto_error=False)`, gắn vào `/ask` bằng `Depends(verify_api_key)`. Key hợp lệ đọc từ env `AGENT_API_KEY`.
+- **Sai key:** thiếu header → **401**, có header nhưng sai → **403**. (Part 6 yêu cầu cả hai trường hợp đều 401.)
+- **Rotate key:** đổi biến môi trường `AGENT_API_KEY` rồi restart, không sửa code. Muốn không downtime thì cho phép cả key cũ và key mới trong một thời gian chuyển tiếp rồi mới bỏ key cũ.
+
+### Exercise 4.2 — JWT (`04-api-gateway/production`)
+Flow: client `POST /auth/token` với username/password → server trả JWT có chữ ký (chứa `username`, `role`, thời hạn) → client gửi `Authorization: Bearer <token>` → server chỉ cần xác minh chữ ký và hạn, không tra database.
+
+```
+$ TOKEN=$(curl -s -X POST http://localhost:8000/auth/token -H "Content-Type: application/json" \
+    -d '{"username":"student","password":"demo123"}' | python -c "import sys,json; print(json.load(sys.stdin)['access_token'])")
+
+$ curl -i -X POST http://localhost:8000/ask -H "Authorization: Bearer <TOKEN>" -H "Content-Type: application/json" -d '{"question":"Explain JWT"}'
+HTTP/1.1 200 OK
+x-content-type-options: nosniff
+x-frame-options: DENY
+x-xss-protection: 1; mode=block
+referrer-policy: strict-origin-when-cross-origin
+
+{"question":"Explain JWT","answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé.","usage":{...}}
+```
+
+### Exercise 4.3 — Rate limiting
+```
+$ for i in {1..12}; do curl ... -w "$i: %{http_code}\n" ...; done
+1: 200
+2: 200
+3: 200
+4: 200
+5: 200
+6: 200
+7: 200
+8: 200
+9: 200
+10: 429
+11: 429
+12: 429
+
+$ curl -i -X POST http://localhost:8000/ask -H "Authorization: Bearer <TOKEN>" ...
+HTTP/1.1 429 Too Many Requests
+x-ratelimit-limit: 10
+x-ratelimit-remaining: 0
+x-ratelimit-reset: 1795682397
+retry-after: 50
+
+{"detail":{"error":"Rate limit exceeded","limit":10,"window_seconds":60,"retry_after_seconds":50}}
+```
+1 request ở Exercise 4.2 + 9 request đầu của vòng lặp = 10 request trong 60 giây → request thứ 11 bị chặn.
+
+- **Algorithm:** sliding window — mỗi user có một `deque` timestamp; mỗi lần gọi xoá các timestamp cũ hơn 60 giây rồi đếm.
+- **Limit:** user 10 req/phút (`rate_limiter_user`), admin 100 req/phút (`rate_limiter_admin`).
+- **Admin "bypass":** không tắt hẳn limit mà chọn limiter theo `role` trong JWT — admin (tài khoản `teacher`) dùng limiter 100 req/phút.
+- **Hạn chế:** state nằm trong RAM của process → nhiều instance thì mỗi instance đếm riêng, restart là mất. Production cần chuyển sang Redis (làm ở Part 6).
+
+### Exercise 4.4 — Cost guard
+- Chi phí mỗi request tính theo token: $0.15 / 1M input, $0.60 / 1M output (giá gpt-4o-mini).
+- `check_budget(user)` gọi **trước** LLM: user dùng ≥ **$1/ngày** → **402 Payment Required**; tổng hệ thống ≥ $10/ngày → 503. Dùng tới 80% budget thì log warning.
+- `record_usage(user, input_tokens, output_tokens)` gọi **sau** LLM để cộng dồn; record tự reset khi sang ngày mới.
+- Bản Redis (dùng cho Part 6): key `budget:<user>:<YYYY-MM-DD>`, `INCRBYFLOAT` để cộng, `EXPIRE` để tự xoá → mọi instance dùng chung, không mất khi restart.
+- **Rate limit vs cost guard:** rate limit chống gọi quá *nhanh* (spam, DoS); cost guard chống tiêu quá *nhiều tiền* (câu hỏi dài, nhiều token dù gọi chậm). Cần cả hai.
+
 ## Part 5 — Scaling & Reliability
 
 ## Part 6 — check_production_ready.py output
