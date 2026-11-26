@@ -210,6 +210,88 @@ retry-after: 50
 
 ## Part 5 — Scaling & Reliability
 
+### Exercise 5.1 — Health & readiness (`05-scaling-reliability/develop`)
+```
+$ curl -s http://localhost:8000/health
+{"status":"ok","uptime_seconds":18.9,"version":"1.0.0","environment":"development","timestamp":"2026-11-26T08:44:54.889695+00:00","checks":{"memory":{"status":"ok","used_percent":48.6}}}
+$ curl -s http://localhost:8000/ready
+{"ready":true,"in_flight_requests":1}
+```
+- **Liveness (`/health`)**: "process còn sống không?" — luôn trả 200 khi process chạy, không phụ thuộc dependency bên ngoài. Fail → platform **restart** container.
+- **Readiness (`/ready`)**: "đã sẵn sàng nhận traffic chưa?" — kiểm tra dependency (Redis, DB, model đã load). Trả 503 → load balancer **ngừng route traffic** vào instance đó nhưng không restart.
+- Nếu `/health` phụ thuộc Redis, Redis chết sẽ làm platform restart tất cả instance liên tục dù restart không sửa được gì → vì vậy chỉ `/ready` mới check Redis.
+
+### Exercise 5.2 — Graceful shutdown
+Gửi request rồi `kill -TERM` ngay khi request đang chạy:
+```
+$ python app.py > /tmp/agent.log 2>&1 &
+$ curl -s -X POST "http://localhost:8000/ask?question=Long%20task" &
+$ kill -TERM $PID
+{"answer":"Agent đang hoạt động tốt! (mock response) Hỏi thêm câu hỏi đi nhé."}
+
+---- log ----
+INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+INFO:     Shutting down
+INFO:     127.0.0.1:42748 - "POST /ask?question=Long%20task HTTP/1.1" 200 OK
+INFO:     Waiting for application shutdown.
+2026-11-26 08:45:25,941 INFO 🔄 Graceful shutdown initiated...
+2026-11-26 08:45:25,941 INFO ✅ Shutdown complete
+INFO:     Application shutdown complete.
+INFO:     Finished server process [19004]
+2026-11-26 08:45:25,941 INFO Received signal 15 — uvicorn will handle graceful shutdown
+```
+Uvicorn nhận SIGTERM → ngừng nhận request mới (`Shutting down`) → request đang chạy vẫn hoàn thành với **200** → chạy phần shutdown của `lifespan` → thoát. Không request nào bị cắt ngang.
+
+### Exercise 5.3 — Stateless design
+Bản production lưu session/history trong **Redis** (`storage: redis`) thay vì dict trong RAM. Khi chạy nhiều instance, mỗi instance có RAM riêng: nếu history ở RAM thì request sau rơi vào instance khác sẽ mất ngữ cảnh, và restart/scale down là mất dữ liệu. Đưa state ra Redis thì instance nào cũng đọc được, instance có thể tắt/bật/thay thế tuỳ ý.
+
+### Exercise 5.4 — Load balancing (Nginx + 3 instance)
+```
+$ docker compose -p k5-day14-scaling up -d --build --scale agent=3
+$ docker compose -p k5-day14-scaling ps
+k5-day14-scaling-agent-1   Up About a minute (healthy)   8000/tcp
+k5-day14-scaling-agent-2   Up About a minute (healthy)   8000/tcp
+k5-day14-scaling-agent-3   Up About a minute (healthy)   8000/tcp
+k5-day14-scaling-nginx-1   Up About a minute             0.0.0.0:8080->80/tcp
+k5-day14-scaling-redis-1   Up About a minute (healthy)   6379/tcp
+
+$ for i in {1..10}; do curl -s http://localhost:8080/health | ... instance_id; done
+instance-7ebf76
+instance-142e7b
+instance-1a38eb
+instance-7ebf76
+instance-142e7b
+instance-1a38eb
+instance-7ebf76
+instance-142e7b
+instance-1a38eb
+instance-7ebf76
+```
+Nginx (`upstream agent_cluster { server agent:8000; }`) phân tải **round-robin** qua 3 instance. Docker DNS trả về IP của cả 3 container cho tên `agent`.
+
+Quan sát thêm: chạy test ngay khi vừa `up` thì nhận **502 Bad Gateway** — log Nginx ghi `no live upstreams` vì các agent còn `health: starting`. Đợi agent `(healthy)` thì hết lỗi → đây là lý do cần readiness check và `depends_on: condition: service_healthy`.
+
+### Exercise 5.5 — Test stateless
+```
+$ python test_stateless.py
+Session ID: 3682ac06-de8a-467d-8c98-e30a3f39a425
+
+Request 1: [instance-1a38eb]  Q: What is Docker?
+Request 2: [instance-142e7b]  Q: Why do we need containers?
+Request 3: [instance-1a38eb]  Q: What is Kubernetes?
+Request 4: [instance-7ebf76]  Q: How does load balancing work?
+Request 5: [instance-142e7b]  Q: What is Redis used for?
+------------------------------------------------------------
+Total requests: 5
+Instances used: {'instance-7ebf76', 'instance-1a38eb', 'instance-142e7b'}
+✅ All requests served despite different instances!
+
+--- Conversation History ---
+Total messages: 10
+✅ Session history preserved across all instances via Redis!
+```
+5 câu trong cùng một session được 3 instance khác nhau xử lý, nhưng history vẫn đủ 10 message (5 user + 5 assistant) → state nằm trong Redis, không phụ thuộc instance nào phục vụ.
+
 ## Part 6 — check_production_ready.py output
 
 ## AI log
