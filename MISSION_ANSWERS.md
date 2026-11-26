@@ -294,6 +294,31 @@ Total messages: 10
 
 ## Part 6 — check_production_ready.py output
 
+Chạy trong `06-lab-complete/` (WSL2 + Docker 29.5.2, chế độ đầy đủ):
+
+```
+================================================================
+  📋 Checklist Deliverable
+     ✅ Dockerfile (multi-stage, < 500 MB)
+     ✅ docker-compose.yml (agent + redis)
+     ✅ .dockerignore
+     ✅ Health check endpoint (GET /health)
+     ✅ Readiness endpoint (GET /ready)
+     ✅ API Key authentication
+     ✅ Rate limiting
+     ✅ Cost guard
+     ✅ Config từ environment variables
+     ✅ Structured logging
+     ✅ Graceful shutdown
+     ✅ Public URL ready (Railway / Render config)
+----------------------------------------------------------------
+  Result: 12/12 tiêu chí đạt · 41/41 checks passed
+  🎉 PASS 12/12 — PRODUCTION READY! Deploy nào!
+================================================================
+```
+
+Ghi chú: image 56 MB (multi-stage `python:3.11-slim`, user non-root); rate limit 429 sau 5 request và vẫn 429 sau khi restart agent (state trong Redis); `docker stop` thoát exit code 0 trong 1.0s.
+
 ## AI log
 
 - Dùng Claude để: chia bài thành các bước theo checkpoint, giải thích Dockerfile/compose, gợi ý khung câu trả lời Part 1–2. Output terminal là do tôi tự chạy.
